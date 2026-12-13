@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verification Result - DocuShield</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="container">
+            <a href="/" class="logo">DocuShield</a>
+            <ul class="nav-links">
+                <li><a href="/dashboard">Dashboard</a></li>
+                <li><a href="/upload">Upload</a></li>
+                <li><a href="/logout">Logout</a></li>
+            </ul>
+        </div>
+    </nav>
+    <main class="main-content">
+        <section class="result-section">
+            <h2>Verification Result</h2>
+            <div class="result-summary">
+                <!-- Dynamic result content will be rendered here -->
+                <p><strong>Status:</strong> <span id="status">Pending</span></p>
+                <p><strong>Details:</strong> <span id="details">Your document is being analyzed. Please wait...</span></p>
+            </div>
+            <a href="/dashboard" class="btn-secondary">Back to Dashboard</a>
+        </section>
+    </main>
+    <footer>
+        <p>&copy; 2026 DocuShield. All rights reserved.</p>
+    </footer>
+    <script src="/static/js/script.js"></script>
+</body>
+</html>

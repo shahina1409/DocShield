@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Upload Document - DocuShield</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <nav class="navbar">
+        <div class="container">
+            <a href="/" class="logo">DocuShield</a>
+            <ul class="nav-links">
+                <li><a href="/dashboard">Dashboard</a></li>
+                <li><a href="/upload">Upload</a></li>
+                <li><a href="/logout">Logout</a></li>
+            </ul>
+        </div>
+    </nav>
+    <main class="main-content">
+        <section class="upload-section">
+            <h2>Upload Document</h2>
+            <form action="/upload" method="post" enctype="multipart/form-data">
+                <label for="document">Select Document (PDF, JPG, PNG):</label>
+                <input type="file" id="document" name="document" accept=".pdf,.jpg,.jpeg,.png" required>
+                <button type="submit" class="btn-primary">Upload & Analyze</button>
+            </form>
+        </section>
+    </main>
+    <footer>
+        <p>&copy; 2026 DocuShield. All rights reserved.</p>
+    </footer>
+    <script src="/static/js/script.js"></script>
+</body>
+</html>
