@@ -15,6 +15,8 @@ try:
     import pymupdf as fitz
     import pytesseract
     from PIL import Image, ImageChops, ImageOps, ImageStat
+    import numpy as np
+    import cv2
 except ImportError:  # Keep the Flask UI usable when optional OCR packages are absent.
     fitz = None
     pytesseract = None
@@ -22,6 +24,20 @@ except ImportError:  # Keep the Flask UI usable when optional OCR packages are a
     ImageChops = None
     ImageOps = None
     ImageStat = None
+    np = None
+    cv2 = None
+
+# Tesseract is commonly installed outside PATH on Windows.
+_tesseract_candidates = [
+    os.environ.get("TESSERACT_CMD", ""),
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+]
+if pytesseract:
+    for candidate in _tesseract_candidates:
+        if candidate and Path(candidate).is_file():
+            pytesseract.pytesseract.tesseract_cmd = candidate
+            break
 
 if pytesseract and os.environ.get("TESSERACT_CMD"):
     pytesseract.pytesseract.tesseract_cmd = os.environ["TESSERACT_CMD"]
@@ -83,7 +99,7 @@ def capabilities() -> dict[str, Any]:
     }
 
 
-def _extract_fields(text: str) -> dict[str, list[str]]:
+def _extract_fields(text: str, qr_codes: list[str] | None = None) -> dict[str, list[str]]:
     def unique(values: list[str]) -> list[str]:
         return sorted({" ".join(value.strip().split()) for value in values if value.strip()})
 
@@ -93,18 +109,20 @@ def _extract_fields(text: str) -> dict[str, list[str]]:
         "emails": unique(EMAIL_RE.findall(text)),
         "phone_numbers": unique(PHONE_RE.findall(text)),
         "identifiers": unique(ID_RE.findall(text)),
+        "qr_codes": unique(qr_codes or []),
     }
 
 
 def compare_extracted_fields(documents: list[dict[str, Any]]) -> list[str]:
     """Flag clearly different OCR values as review prompts, never as fraud findings."""
     warnings: list[str] = []
-    for field in ("names", "emails", "phone_numbers", "identifiers"):
+    for field in ("names", "emails", "phone_numbers", "identifiers", "qr_codes"):
         populated = [set(doc["fields"].get(field, [])) for doc in documents]
         populated = [values for values in populated if values]
         if len(populated) > 1 and not set.intersection(*populated):
+            label = field.replace("_", " ")
             warnings.append(
-                f"The extracted {field.replace('_', ' ')} differ across the uploaded files. "
+                f"The extracted {label} differ across the uploaded files. "
                 "Confirm that these documents are expected to belong together."
             )
     return warnings
@@ -155,6 +173,54 @@ def _visual_signal(image: Any) -> dict[str, Any]:
     }
 
 
+def _preprocess_image(image: Any) -> Any:
+    """Apply preprocessing to the image for better OCR results."""
+    # Convert the image to grayscale
+    gray = cv2.cvtColor(np.array(image), cv2.COLOR_BGR2GRAY)
+    # Apply Gaussian blur to the image
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    # Perform edge detection
+    edged = cv2.Canny(blurred, 50, 150)
+    # Dilate the edges
+    dilated = cv2.dilate(edged, None, iterations=2)
+    # Erode the image to remove noise
+    eroded = cv2.erode(dilated, None, iterations=1)
+    return Image.fromarray(eroded)
+
+
+def _decode_qr_codes(image: Any) -> list[str]:
+    """Decode QR codes from an image, if OpenCV is available."""
+    if not cv2:
+        return []
+    try:
+        rgb = np.asarray(ImageOps.exif_transpose(image).convert("RGB"))
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        detector = cv2.QRCodeDetector()
+        values: list[str] = []
+        detected, decoded, _points = detector.detectAndDecodeMulti(gray)
+        if detected:
+            for value in decoded:
+                cleaned = str(value).strip()
+                if cleaned:
+                    values.append(cleaned)
+        if not values:
+            value, _points, _straight = detector.detectAndDecode(gray)
+            if str(value).strip():
+                values.append(str(value).strip())
+        return sorted(set(values))
+    except Exception:
+        return []
+
+
+def _prepare_ocr_image(image: Any) -> Any:
+    """Normalize an image before sending it to Tesseract."""
+    normalized = ImageOps.exif_transpose(image).convert("RGB")
+    normalized.thumbnail((3000, 3000))
+    gray = ImageOps.grayscale(normalized)
+    gray = ImageOps.autocontrast(gray)
+    return gray
+
+
 def analyze_document(
     file_path: str | Path,
     extension: str,
@@ -177,6 +243,7 @@ def analyze_document(
     path = Path(file_path)
     extension = extension.lower()
     text_parts: list[str] = []
+    qr_codes: list[str] = []
     methods: set[str] = set()
     visual_signal = None
     tampering_signal = {"available": False, "reason": "Experimental screening is disabled."}
@@ -191,6 +258,9 @@ def analyze_document(
                     raise ValueError("Password-protected PDFs are not supported.")
                 page_count = min(document.page_count, MAX_PAGES)
                 for page in document[:MAX_PAGES]:
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                    with Image.open(BytesIO(pixmap.tobytes("png"))) as page_image:
+                        qr_codes.extend(_decode_qr_codes(page_image))
                     native_text = page.get_text("text").strip()
                     if native_text:
                         text_parts.append(native_text)
@@ -198,8 +268,13 @@ def analyze_document(
                     elif tesseract_available:
                         pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
                         with Image.open(BytesIO(pixmap.tobytes("png"))) as image:
-                            text_parts.append(_ocr_image(image))
+                            qr_codes.extend(_decode_qr_codes(image))
+                            text_parts.append(_ocr_image(_prepare_ocr_image(image)))
                         methods.add("Tesseract OCR")
+                    else:
+                        pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                        with Image.open(BytesIO(pixmap.tobytes("png"))) as image:
+                            qr_codes.extend(_decode_qr_codes(image))
         else:
             with Image.open(path) as image:
                 image.verify()
@@ -208,8 +283,10 @@ def analyze_document(
                 if include_visual_checks:
                     visual_signal = _visual_signal(image)
                 if not tesseract_available:
+                    qr_codes.extend(_decode_qr_codes(image))
                     raise RuntimeError("Install the Tesseract OCR application and add it to PATH.")
-                text_parts.append(_ocr_image(image))
+                qr_codes.extend(_decode_qr_codes(image))
+                text_parts.append(_ocr_image(_prepare_ocr_image(image)))
                 methods.add("Tesseract OCR")
         text = "\n".join(text_parts)[:MAX_OCR_CHARS]
         extraction_method = " + ".join(sorted(methods)) if methods else "Unavailable"
@@ -227,7 +304,7 @@ def analyze_document(
             "extraction_method": extraction_method,
             "ocr_error": ocr_error,
             "text": text,
-            "fields": _extract_fields(text),
+            "fields": _extract_fields(text, qr_codes),
             "page_count": page_count,
             "visual_signal": visual_signal,
             "tampering_signal": tampering_signal,
